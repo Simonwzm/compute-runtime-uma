@@ -12,6 +12,7 @@
 #include "shared/source/page_fault_manager/cpu_page_fault_manager.h"
 
 #include "opencl/source/command_queue/command_queue_hw.h"
+#include "opencl/source/command_queue/copycut_upload.h"
 #include "opencl/source/command_queue/enqueue_common.h"
 #include "opencl/source/event/event.h"
 
@@ -390,6 +391,15 @@ cl_int CommandQueueHw<GfxFamily>::enqueueSVMMemcpy(cl_bool blockingCopy,
         dispatchInfo.setBuiltinOpParams(operationParams);
         dispatchResult = dispatchBcsOrGpgpuEnqueue<CL_COMMAND_READ_BUFFER>(dispatchInfo, surfaces, builtInType, numEventsInWaitList, eventWaitList, event, blockingCopy, csr);
     } else if (copyType == HostToSvm) {
+        cl_int copycutResult = CL_SUCCESS;
+        if (OpenClCopycut::tryUpload(this, dstPtr, srcPtr, size, numEventsInWaitList,
+                                     event, dstAllocation, copycutResult)) {
+            return copycutResult;
+        }
+        if (dstAllocation != nullptr) {
+            dstAllocation->clearCopycutAllocationTimeResidencySkippable();
+        }
+
         CsrSelectionArgs csrSelectionArgs{CL_COMMAND_SVM_MEMCPY, {}, dstAllocation, device->getRootDeviceIndex(), &size};
         CommandStreamReceiver &csr = selectCsrForBuiltinOperation(csrSelectionArgs);
 

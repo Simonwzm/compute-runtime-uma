@@ -18,6 +18,9 @@
 #include "shared/source/memory_manager/unified_memory_manager.h"
 #include "shared/source/os_interface/debug_env_reader.h"
 #include "shared/source/os_interface/device_factory.h"
+#ifdef __linux__
+#include "shared/source/os_interface/linux/copycut_debugfs.h"
+#endif
 #include "shared/source/utilities/buffer_pool_allocator.inl"
 #include "shared/source/utilities/heap_allocator.h"
 #include "shared/source/utilities/staging_buffer_manager.h"
@@ -56,8 +59,29 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iostream>
 
 using namespace NEO;
+
+namespace {
+
+bool isOpenClCopycutEnabled() {
+#ifdef __linux__
+    return Copycut::isEnabled();
+#else
+    return false;
+#endif
+}
+
+bool isOpenClCopycutTraceEnabled() {
+#ifdef __linux__
+    return Copycut::isTraceEnabled();
+#else
+    return false;
+#endif
+}
+
+} // namespace
 
 cl_int CL_API_CALL clGetPlatformIDs(cl_uint numEntries,
                                     cl_platform_id *platforms,
@@ -3972,15 +3996,43 @@ CL_API_ENTRY void *CL_API_CALL clDeviceMemAllocINTEL(
 
     unifiedMemoryProperties.device = &neoDevice->getDevice();
 
-    neoContext->initializeUsmAllocationPools();
+    if (!isOpenClCopycutEnabled()) {
+        neoContext->initializeUsmAllocationPools();
 
-    auto allocationFromPool = neoContext->getDeviceMemAllocPool().createUnifiedMemoryAllocation(size, unifiedMemoryProperties);
-    if (allocationFromPool) {
-        TRACING_EXIT(ClDeviceMemAllocINTEL, &allocationFromPool);
-        return allocationFromPool;
+        auto allocationFromPool = neoContext->getDeviceMemAllocPool().createUnifiedMemoryAllocation(size, unifiedMemoryProperties);
+        if (allocationFromPool) {
+            TRACING_EXIT(ClDeviceMemAllocINTEL, &allocationFromPool);
+            return allocationFromPool;
+        }
+    } else if (isOpenClCopycutTraceEnabled()) {
+        std::cerr << "[copycut-opencl] bypass device USM pool"
+                  << " size=" << size << " alignment=" << alignment << "\n";
     }
 
-    auto ptr = neoContext->getSVMAllocsManager()->createUnifiedMemoryAllocation(size, unifiedMemoryProperties);
+    void *ptr = nullptr;
+    {
+#ifdef __linux__
+        Copycut::AllocationDebugfsScope allocationScope(isOpenClCopycutEnabled());
+#endif
+        ptr = neoContext->getSVMAllocsManager()->createUnifiedMemoryAllocation(size, unifiedMemoryProperties);
+#ifdef __linux__
+        if (ptr != nullptr && Copycut::isAllocationBackendEnabled() &&
+            size >= GraphicsAllocation::copycutAllocationTimeResidencySkipMinSize) {
+            auto allocationData = neoContext->getSVMAllocsManager()->getSVMAlloc(ptr);
+            auto allocation = allocationData == nullptr
+                                  ? nullptr
+                                  : allocationData->gpuAllocations.getGraphicsAllocation(
+                                        neoDevice->getRootDeviceIndex());
+            if (allocation != nullptr) {
+                allocation->markCopycutAllocationTimeResidencySkippable();
+            }
+        }
+#endif
+    }
+    if (isOpenClCopycutEnabled() && isOpenClCopycutTraceEnabled()) {
+        std::cerr << "[copycut-opencl] device allocation complete"
+                  << " pointer=" << ptr << " size=" << size << "\n";
+    }
     TRACING_EXIT(ClDeviceMemAllocINTEL, &ptr);
     return ptr;
 }
@@ -4893,7 +4945,8 @@ cl_int CL_API_CALL clEnqueueSVMMemcpy(cl_command_queue commandQueue,
     }
 
     if (size != 0) {
-        if (pCommandQueue->isValidForStagingBufferCopy(device, dstPtr, srcPtr, size, numEventsInWaitList > 0)) {
+        if (!isOpenClCopycutEnabled() &&
+            pCommandQueue->isValidForStagingBufferCopy(device, dstPtr, srcPtr, size, numEventsInWaitList > 0)) {
             retVal = pCommandQueue->enqueueStagingBufferMemcpy(blockingCopy, dstPtr, srcPtr, size, event);
         } else {
             retVal = pCommandQueue->enqueueSVMMemcpy(
