@@ -8,9 +8,19 @@
 #pragma once
 
 #include "level_zero/core/source/cmdlist/cmdlist.h"
+#include "level_zero/core/source/cmdlist/copycut_command.h"
 #include <level_zero/ze_api.h>
 
+#include <cstdlib>
+#include <iostream>
+
 namespace L0 {
+
+[[noreturn]] inline void abortUnsupportedCopyCall(const char *functionName) {
+    std::cout << "[copycut] unsupported call found: " << functionName << std::endl;
+    std::abort();
+}
+
 ze_result_t zeCommandListAppendMemoryCopy(
     ze_command_list_handle_t hCommandList,
     void *dstptr,
@@ -19,7 +29,15 @@ ze_result_t zeCommandListAppendMemoryCopy(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendMemoryCopy(dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEvents, false, false);
+    auto commandList = L0::CommandList::fromHandle(hCommandList);
+    ze_result_t result = ZE_RESULT_SUCCESS;
+    if (Copycut::tryMemoryCopy(commandList, dstptr, srcptr, size, hSignalEvent,
+                              numWaitEvents, result)) {
+        return result;
+    }
+    Copycut::prepareMemoryCopyFallback(commandList, dstptr, size);
+    return Copycut::appendMemoryCopy(commandList, dstptr, srcptr, size, hSignalEvent,
+                                     numWaitEvents, phWaitEvents);
 }
 
 ze_result_t zeCommandListAppendMemoryFill(
@@ -31,7 +49,9 @@ ze_result_t zeCommandListAppendMemoryFill(
     ze_event_handle_t hEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendMemoryFill(ptr, pattern, patternSize, size, hEvent, numWaitEvents, phWaitEvents, false);
+    return Copycut::appendMemoryFill(L0::CommandList::fromHandle(hCommandList), ptr,
+                                     pattern, patternSize, size, hEvent,
+                                     numWaitEvents, phWaitEvents);
 }
 
 ze_result_t zeCommandListAppendMemoryCopyRegion(
@@ -47,7 +67,7 @@ ze_result_t zeCommandListAppendMemoryCopyRegion(
     ze_event_handle_t hEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendMemoryCopyRegion(dstptr, dstRegion, dstPitch, dstSlicePitch, srcptr, srcRegion, srcPitch, srcSlicePitch, hEvent, numWaitEvents, phWaitEvents, false, false);
+    abortUnsupportedCopyCall("zeCommandListAppendMemoryCopyRegion");
 }
 
 ze_result_t zeCommandListAppendImageCopy(
@@ -57,7 +77,7 @@ ze_result_t zeCommandListAppendImageCopy(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendImageCopy(hDstImage, hSrcImage, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendImageCopy");
 }
 
 ze_result_t zeCommandListAppendImageCopyRegion(
@@ -69,7 +89,7 @@ ze_result_t zeCommandListAppendImageCopyRegion(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendImageCopyRegion(hDstImage, hSrcImage, pDstRegion, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendImageCopyRegion");
 }
 
 ze_result_t zeCommandListAppendImageCopyToMemory(
@@ -80,7 +100,7 @@ ze_result_t zeCommandListAppendImageCopyToMemory(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendImageCopyToMemory(dstptr, hSrcImage, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendImageCopyToMemory");
 }
 
 ze_result_t zeCommandListAppendImageCopyFromMemory(
@@ -91,7 +111,7 @@ ze_result_t zeCommandListAppendImageCopyFromMemory(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendImageCopyFromMemory(hDstImage, srcptr, pDstRegion, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendImageCopyFromMemory");
 }
 
 ze_result_t zeCommandListAppendImageCopyToMemoryExt(
@@ -104,7 +124,7 @@ ze_result_t zeCommandListAppendImageCopyToMemoryExt(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendImageCopyToMemoryExt(dstptr, hSrcImage, pSrcRegion, destRowPitch, destSlicePitch, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendImageCopyToMemoryExt");
 }
 
 ze_result_t zeCommandListAppendImageCopyFromMemoryExt(
@@ -117,14 +137,14 @@ ze_result_t zeCommandListAppendImageCopyFromMemoryExt(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendImageCopyFromMemoryExt(hDstImage, srcptr, pDstRegion, srcRowPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendImageCopyFromMemoryExt");
 }
 
 ze_result_t zeCommandListAppendMemoryPrefetch(
     ze_command_list_handle_t hCommandList,
     const void *ptr,
     size_t size) {
-    return L0::CommandList::fromHandle(hCommandList)->appendMemoryPrefetch(ptr, size);
+    abortUnsupportedCopyCall("zeCommandListAppendMemoryPrefetch");
 }
 
 ze_result_t zeCommandListAppendMemAdvise(
@@ -133,7 +153,7 @@ ze_result_t zeCommandListAppendMemAdvise(
     const void *ptr,
     size_t size,
     ze_memory_advice_t advice) {
-    return L0::CommandList::fromHandle(hCommandList)->appendMemAdvise(hDevice, ptr, size, advice);
+    abortUnsupportedCopyCall("zeCommandListAppendMemAdvise");
 }
 
 ze_result_t zeCommandListAppendMemoryCopyFromContext(
@@ -145,7 +165,7 @@ ze_result_t zeCommandListAppendMemoryCopyFromContext(
     ze_event_handle_t hSignalEvent,
     uint32_t numWaitEvents,
     ze_event_handle_t *phWaitEvents) {
-    return L0::CommandList::fromHandle(hCommandList)->appendMemoryCopyFromContext(dstptr, hContextSrc, srcptr, size, hSignalEvent, numWaitEvents, phWaitEvents, false);
+    abortUnsupportedCopyCall("zeCommandListAppendMemoryCopyFromContext");
 }
 
 } // namespace L0

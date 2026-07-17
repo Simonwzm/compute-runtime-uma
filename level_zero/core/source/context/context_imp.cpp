@@ -16,9 +16,13 @@
 #include "shared/source/memory_manager/allocation_properties.h"
 #include "shared/source/memory_manager/memory_operations_handler.h"
 #include "shared/source/memory_manager/unified_memory_manager.h"
+#ifdef __linux__
+#include "shared/source/os_interface/linux/copycut_debugfs.h"
+#endif
 
 #include "level_zero/api/driver_experimental/public/zex_memory.h"
 #include "level_zero/core/source/cmdlist/cmdlist.h"
+#include "level_zero/core/source/cmdlist/copycut_stream_translator.h"
 #include "level_zero/core/source/device/device_imp.h"
 #include "level_zero/core/source/driver/driver_handle_imp.h"
 #include "level_zero/core/source/event/event.h"
@@ -34,7 +38,45 @@ enum class AtomicAccessMode : uint32_t;
 
 namespace L0 {
 
+namespace {
+
+void markCopycutAllocationTimeResidencySkippable(NEO::SVMAllocsManager *allocationsManager,
+                                                 void *pointer, uint32_t rootDeviceIndex,
+                                                 size_t size) {
+#ifdef __linux__
+    if (!NEO::Copycut::isAllocationBackendEnabled() ||
+        size < NEO::GraphicsAllocation::copycutAllocationTimeResidencySkipMinSize) {
+        return;
+    }
+    auto allocationData = allocationsManager->getSVMAlloc(pointer);
+    if (allocationData == nullptr) {
+        return;
+    }
+    auto allocation = allocationData->gpuAllocations.getGraphicsAllocation(rootDeviceIndex);
+    if (allocation != nullptr) {
+        allocation->markCopycutAllocationTimeResidencySkippable();
+    }
+#else
+    static_cast<void>(allocationsManager);
+    static_cast<void>(pointer);
+    static_cast<void>(rootDeviceIndex);
+    static_cast<void>(size);
+#endif
+}
+
+bool shouldBypassUsmPoolForCopycut() {
+#ifdef __linux__
+    return NEO::Copycut::AllocationDebugfsScope::isActive() ||
+           NEO::Copycut::isAllocationBackendEnabled();
+#else
+    return false;
+#endif
+}
+
+} // namespace
+
 ze_result_t ContextImp::destroy() {
+    Copycut::StreamTranslator::instance().releaseContext(this);
     while (driverHandle->svmAllocsManager->getNumDeferFreeAllocs() > 0) {
         this->driverHandle->svmAllocsManager->freeSVMAllocDeferImpl();
     }
@@ -268,11 +310,13 @@ ze_result_t ContextImp::allocDeviceMem(ze_device_handle_t hDevice,
         unifiedMemoryProperties.allocationFlags.flags.resource48Bit = productHelper.is48bResourceNeededForRayTracing();
     }
 
-    if (false == lookupTable.exportMemory &&
+    if (false == lookupTable.exportMemory && !shouldBypassUsmPoolForCopycut() &&
         neoDevice->getUsmMemAllocPoolsManager()) {
         neoDevice->getUsmMemAllocPoolsManager()->ensureInitialized(this->driverHandle->svmAllocsManager);
         if (auto usmPtrFromPool = neoDevice->getUsmMemAllocPoolsManager()->createUnifiedMemoryAllocation(size, unifiedMemoryProperties)) {
             *ptr = usmPtrFromPool;
+            markCopycutAllocationTimeResidencySkippable(this->driverHandle->svmAllocsManager,
+                                                        usmPtrFromPool, rootDeviceIndex, size);
             return ZE_RESULT_SUCCESS;
         }
     }
@@ -289,12 +333,16 @@ ze_result_t ContextImp::allocDeviceMem(ze_device_handle_t hDevice,
                 this->driverHandle->svmAllocsManager->createUnifiedMemoryAllocation(size, unifiedMemoryProperties);
             if (usmPtr) {
                 *ptr = usmPtr;
+                markCopycutAllocationTimeResidencySkippable(this->driverHandle->svmAllocsManager,
+                                                            usmPtr, rootDeviceIndex, size);
                 return ZE_RESULT_SUCCESS;
             }
         }
         return ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     *ptr = usmPtr;
+    markCopycutAllocationTimeResidencySkippable(this->driverHandle->svmAllocsManager,
+                                                usmPtr, rootDeviceIndex, size);
 
     return ZE_RESULT_SUCCESS;
 }
@@ -426,6 +474,7 @@ ze_result_t ContextImp::freeMem(const void *ptr, bool blocking) {
     if (allocation == nullptr) {
         return ZE_RESULT_ERROR_INVALID_ARGUMENT;
     }
+    Copycut::StreamTranslator::instance().releaseAllocation(this, ptr);
 
     std::map<uint64_t, IpcHandleTracking *>::iterator ipcHandleIterator;
     auto lockIPC = this->driverHandle->lockIPCHandleMap();
@@ -476,6 +525,7 @@ ze_result_t ContextImp::freeMemExt(const ze_memory_free_ext_desc_t *pMemFreeDesc
         if (allocation == nullptr) {
             return ZE_RESULT_ERROR_INVALID_ARGUMENT;
         }
+        Copycut::StreamTranslator::instance().releaseAllocation(this, ptr);
 
         for (auto &pairDevice : this->devices) {
             this->freePeerAllocations(ptr, false, Device::fromHandle(pairDevice.second));

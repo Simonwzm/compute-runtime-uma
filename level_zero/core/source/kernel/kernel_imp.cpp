@@ -39,6 +39,7 @@
 #include "shared/source/utilities/arrayref.h"
 
 #include "level_zero/api/driver_experimental/public/zex_module.h"
+#include "level_zero/core/source/cmdlist/copycut_stream_translator.h"
 #include "level_zero/core/source/device/device.h"
 #include "level_zero/core/source/device/device_imp.h"
 #include "level_zero/core/source/driver/driver_handle_imp.h"
@@ -690,6 +691,17 @@ ze_result_t KernelImp::setArgBuffer(uint32_t argIndex, size_t argSize, const voi
     const auto allocationsCounter = svmAllocsManager->allocationsCounter.load();
     const auto &argInfo = this->kernelArgInfos[argIndex];
     NEO::SvmAllocationData *allocData = nullptr;
+    void *translatedPointer = nullptr;
+    if (argVal != nullptr) {
+        const auto originalPointer = *reinterpret_cast<void *const *>(argVal);
+        uint64_t translatedAddress = 0;
+        if (Copycut::StreamTranslator::instance().query(
+                driverHandle, reinterpret_cast<uint64_t>(originalPointer),
+                translatedAddress)) {
+            translatedPointer = reinterpret_cast<void *>(translatedAddress);
+            argVal = &translatedPointer;
+        }
+    }
     if (argVal != nullptr) {
         const auto requestedAddress = *reinterpret_cast<void *const *>(argVal);
         PRINT_DEBUG_STRING(NEO::debugManager.flags.PrintL0SetKernelArg.get(), stderr, "set arg buffer index : %u requested address : %p\n", argIndex, requestedAddress);
