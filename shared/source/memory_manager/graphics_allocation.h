@@ -8,6 +8,7 @@
 #pragma once
 
 #include "shared/source/command_stream/task_count_helper.h"
+#include "shared/source/helpers/constants.h"
 #include "shared/source/helpers/debug_helpers.h"
 #include "shared/source/helpers/ptr_math.h"
 #include "shared/source/memory_manager/allocation_type.h"
@@ -123,6 +124,12 @@ class GraphicsAllocation : public IDNode<GraphicsAllocation> {
     void setFlushL3Required(bool flushL3Required) { allocationInfo.flags.flushL3Required = flushL3Required; }
     bool isLockedMemory() const { return allocationInfo.flags.lockedMemory; }
     void setLockedMemory(bool locked) { allocationInfo.flags.lockedMemory = locked; }
+    void markCopycutAllocationTimeResidencySkippable() { allocationInfo.flags.copycutAllocationTimeResidencySkippable = true; }
+    void clearCopycutAllocationTimeResidencySkippable() { allocationInfo.flags.copycutAllocationTimeResidencySkippable = false; }
+    bool shouldSkipCopycutAllocationTimeResidency() const {
+        return allocationInfo.flags.copycutAllocationTimeResidencySkippable &&
+               size >= copycutAllocationTimeResidencySkipMinSize;
+    }
 
     bool isUncacheable() const { return allocationInfo.flags.uncacheable; }
     void setUncacheable(bool uncacheable) { allocationInfo.flags.uncacheable = uncacheable; }
@@ -332,6 +339,7 @@ class GraphicsAllocation : public IDNode<GraphicsAllocation> {
 
     static constexpr uint32_t defaultBank = 0b1u;
     static constexpr uint32_t allBanks = 0xffffffff;
+    static constexpr size_t copycutAllocationTimeResidencySkipMinSize = 10 * MemoryConstants::megaByte;
     constexpr static TaskCountType objectNotResident = std::numeric_limits<TaskCountType>::max();
     constexpr static TaskCountType objectNotUsed = std::numeric_limits<TaskCountType>::max();
     constexpr static TaskCountType objectAlwaysResident = std::numeric_limits<TaskCountType>::max() - 1;
@@ -358,7 +366,8 @@ class GraphicsAllocation : public IDNode<GraphicsAllocation> {
                 uint32_t uncacheable : 1;
                 uint32_t is32BitAllocation : 1;
                 uint32_t lockedMemory : 1;
-                uint32_t reserved : 26;
+                uint32_t copycutAllocationTimeResidencySkippable : 1;
+                uint32_t reserved : 25;
             } flags;
             uint32_t allFlags = 0u;
         };
@@ -369,6 +378,7 @@ class GraphicsAllocation : public IDNode<GraphicsAllocation> {
             flags.flushL3Required = true;
             flags.is32BitAllocation = false;
             flags.lockedMemory = false;
+            flags.copycutAllocationTimeResidencySkippable = false;
         }
     };
 

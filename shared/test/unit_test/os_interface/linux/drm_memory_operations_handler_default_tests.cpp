@@ -263,6 +263,35 @@ TEST_F(DrmMemoryOperationsHandlerBaseTestFlushDummyExec, givenOperationsHandlerW
     EXPECT_EQ(ret, MemoryOperationsStatus::success);
 }
 
+TEST_F(DrmMemoryOperationsHandlerBaseTestFlushDummyExec, givenMarkedLargeAllocationWhenFlushingDummyExecThenPinningRequestIsSkipped) {
+    drmAllocation->setSize(GraphicsAllocation::copycutAllocationTimeResidencySkipMinSize);
+    drmAllocation->markCopycutAllocationTimeResidencySkippable();
+    drmMemoryOperationsHandler->residency.insert(allocationPtr);
+    pMemManager->emitPinningRequestForBoContainerResult = SubmissionStatus::outOfMemory;
+
+    const auto ret = drmMemoryOperationsHandler->flushDummyExec(
+        device.get(), ArrayRef<GraphicsAllocation *>(&allocationPtr, 1));
+
+    EXPECT_EQ(MemoryOperationsStatus::success, ret);
+    EXPECT_TRUE(drmMemoryOperationsHandler->residency.empty());
+    EXPECT_EQ(0u, pMemManager->emitPinningRequestForBoContainerCalled);
+}
+
+TEST_F(DrmMemoryOperationsHandlerBaseTestFlushDummyExec, givenMarkedSmallAllocationWhenFlushingDummyExecThenPinningRequestIsNotSkipped) {
+    drmAllocation->setSize(GraphicsAllocation::copycutAllocationTimeResidencySkipMinSize - 1);
+    drmAllocation->markCopycutAllocationTimeResidencySkippable();
+    drmMemoryOperationsHandler->residency.insert(allocationPtr);
+    pMemManager->emitPinningRequestForBoContainerResult = SubmissionStatus::outOfMemory;
+
+    const auto ret = drmMemoryOperationsHandler->flushDummyExec(
+        device.get(), ArrayRef<GraphicsAllocation *>(&allocationPtr, 1));
+
+    EXPECT_EQ(MemoryOperationsStatus::outOfMemory, ret);
+    EXPECT_NE(drmMemoryOperationsHandler->residency.end(),
+              drmMemoryOperationsHandler->residency.find(allocationPtr));
+    EXPECT_EQ(1u, pMemManager->emitPinningRequestForBoContainerCalled);
+}
+
 TEST_F(DrmMemoryOperationsHandlerBaseTestFlushDummyExec, givenOperationsHandlerWhenEmitPiningRequestReturnOOMThenOOMReturned) {
     pMemManager->emitPinningRequestForBoContainerResult = SubmissionStatus::outOfMemory;
     auto ret = drmMemoryOperationsHandler->flushDummyExec(device.get(), ArrayRef<GraphicsAllocation *>(&allocationPtr, 1));

@@ -18,6 +18,25 @@
 
 namespace NEO {
 
+namespace {
+
+bool canSkipCopycutAllocationTimeResidency(GraphicsAllocation *allocation) {
+    return allocation->shouldSkipCopycutAllocationTimeResidency();
+}
+
+void eraseCopycutAllocationTimeResidencySkippableAllocations(
+    std::unordered_set<GraphicsAllocation *> &residency) {
+    for (auto iterator = residency.begin(); iterator != residency.end();) {
+        if (canSkipCopycutAllocationTimeResidency(*iterator)) {
+            iterator = residency.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
+}
+
+} // namespace
+
 DrmMemoryOperationsHandlerDefault::DrmMemoryOperationsHandlerDefault(uint32_t rootDeviceIndex)
     : DrmMemoryOperationsHandler(rootDeviceIndex){};
 ;
@@ -25,7 +44,11 @@ DrmMemoryOperationsHandlerDefault::~DrmMemoryOperationsHandlerDefault() = defaul
 
 MemoryOperationsStatus DrmMemoryOperationsHandlerDefault::makeResidentWithinOsContext(OsContext *osContext, ArrayRef<GraphicsAllocation *> gfxAllocations, bool evictable) {
     std::lock_guard<std::mutex> lock(mutex);
-    this->residency.insert(gfxAllocations.begin(), gfxAllocations.end());
+    for (auto allocation : gfxAllocations) {
+        if (!canSkipCopycutAllocationTimeResidency(allocation)) {
+            this->residency.insert(allocation);
+        }
+    }
     return MemoryOperationsStatus::success;
 }
 
@@ -111,6 +134,11 @@ MemoryOperationsStatus DrmMemoryOperationsHandlerDefault::evictUnusedAllocations
 MemoryOperationsStatus DrmMemoryOperationsHandlerDefault::flushDummyExec(Device *device, ArrayRef<GraphicsAllocation *> gfxAllocations) {
     std::lock_guard<std::mutex> lock(mutex);
     auto memoryManager = reinterpret_cast<DrmMemoryManager *>(device->getMemoryManager());
+
+    eraseCopycutAllocationTimeResidencySkippableAllocations(this->residency);
+    if (this->residency.empty()) {
+        return MemoryOperationsStatus::success;
+    }
 
     std::vector<BufferObject *> boArray;
     uint32_t boCount = 0;
