@@ -6,3 +6,7 @@ build_linux/*
 /debian/
 out/*
 *.orig
+
+.cache/*
+build2/*
+build3/*
