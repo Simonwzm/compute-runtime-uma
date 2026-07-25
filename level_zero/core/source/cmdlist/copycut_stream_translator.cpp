@@ -115,7 +115,34 @@ TranslationPlan StreamTranslator::prepare(uint64_t originalAddress, uint64_t ori
         return {};
     }
 
-    if (((originalAddress | originalSize) & (alignment - 1)) == 0) {
+    const bool directLayout =
+        ((originalAddress | originalSize) & (alignment - 1)) == 0;
+    bool tailFound = false;
+    uint64_t tailOwnerAllocationBase = 0;
+    uint64_t expectedTailAddress = 0;
+    uint64_t expectedTailRemainingCapacity = 0;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        auto state = contextStates.find(context);
+        if (state != contextStates.end() && state->second.driver != nullptr &&
+            state->second.driver != driver) {
+            return {};
+        }
+        if (state != contextStates.end()) {
+            auto tail = state->second.streamTails.find(originalAddress);
+            if (tail != state->second.streamTails.end() &&
+                tail->second.driver == driver) {
+                tailFound = true;
+                tailOwnerAllocationBase = tail->second.ownerAllocationBase;
+                expectedTailAddress = tail->second.translatedNext;
+                expectedTailRemainingCapacity = tail->second.remainingCapacity;
+            }
+        }
+    }
+
+    // An aligned block can still continue a translated stream after padding.
+    // Preserve the stream tail before selecting the direct-layout fast path.
+    if (!tailFound && directLayout) {
         TranslationPlan plan = {};
         plan.address = originalAddress;
         plan.size = originalSize;
@@ -131,13 +158,15 @@ TranslationPlan StreamTranslator::prepare(uint64_t originalAddress, uint64_t ori
         return {};
     }
 
-    bool connectsToTail = false;
-    uint64_t expectedTailAddress = 0;
-    uint64_t expectedTailRemainingCapacity = 0;
-    uint64_t translatedAddress = originalAddress;
-    uint64_t availableCapacity = ownerAllocationSize -
-                                 (originalAddress - ownerAllocationBase);
-    {
+    const bool connectsToTail = tailFound &&
+                                tailOwnerAllocationBase == ownerAllocationBase;
+    if (!connectsToTail && directLayout) {
+        TranslationPlan plan = {};
+        plan.address = originalAddress;
+        plan.size = originalSize;
+        return plan;
+    }
+    if (!connectsToTail) {
         std::lock_guard<std::mutex> lock(stateMutex);
         auto &state = contextStates[context];
         if (state.driver == nullptr) {
@@ -145,17 +174,14 @@ TranslationPlan StreamTranslator::prepare(uint64_t originalAddress, uint64_t ori
         } else if (state.driver != driver) {
             return {};
         }
-
-        auto tail = state.streamTails.find(originalAddress);
-        if (tail != state.streamTails.end() && tail->second.driver == driver &&
-            tail->second.ownerAllocationBase == ownerAllocationBase) {
-            connectsToTail = true;
-            expectedTailAddress = tail->second.translatedNext;
-            expectedTailRemainingCapacity = tail->second.remainingCapacity;
-            translatedAddress = expectedTailAddress;
-            availableCapacity = expectedTailRemainingCapacity;
-        }
     }
+
+    uint64_t translatedAddress = connectsToTail ? expectedTailAddress
+                                                 : originalAddress;
+    uint64_t availableCapacity = connectsToTail
+                                     ? expectedTailRemainingCapacity
+                                     : ownerAllocationSize -
+                                           (originalAddress - ownerAllocationBase);
 
     const bool requiresOverflow =
         (!connectsToTail && (originalAddress & (alignment - 1)) != 0) ||
