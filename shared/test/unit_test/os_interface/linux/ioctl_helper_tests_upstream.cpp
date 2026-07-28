@@ -7,6 +7,7 @@
 
 #include "shared/source/execution_environment/root_device_environment.h"
 #include "shared/source/helpers/compiler_product_helper.h"
+#include "shared/source/os_interface/linux/copycut.h"
 #include "shared/source/os_interface/linux/engine_info.h"
 #include "shared/source/os_interface/linux/memory_info.h"
 #include "shared/source/os_interface/product_helper.h"
@@ -48,6 +49,7 @@ struct MockIoctlHelperUpstream : IoctlHelperUpstream {
     int ioctl(DrmIoctl request, void *arg) override {
         ioctlCallCount++;
         if (request == DrmIoctl::gemCreateExt) {
+            lastGemCreateFlags = reinterpret_cast<drm_i915_gem_create_ext *>(arg)->flags;
             lastGemCreateContainedSetPat = checkWhetherGemCreateExtContainsSetPat(arg);
             if (overrideGemCreateExtReturnValue.has_value()) {
                 return *overrideGemCreateExtReturnValue;
@@ -74,6 +76,7 @@ struct MockIoctlHelperUpstream : IoctlHelperUpstream {
     size_t initializeGetGpuTimeFunctionIoctlCallCount = 0;
     size_t ioctlCallCount = 0;
     std::optional<int> overrideGemCreateExtReturnValue{};
+    uint32_t lastGemCreateFlags = 0;
     bool lastGemCreateContainedSetPat = false;
 };
 
@@ -353,6 +356,43 @@ TEST(IoctlHelperTestsUpstream, givenUpstreamWhenCreateGemExtThenReturnCorrectVal
     EXPECT_EQ(1u, drm->numRegions);
     EXPECT_EQ(1024u, drm->createExt.size);
     EXPECT_EQ(drm_i915_gem_memory_class::I915_MEMORY_CLASS_DEVICE, drm->memRegions.memoryClass);
+}
+
+TEST(IoctlHelperTestsUpstream, givenCopycutAllocationScopeWhenCreatingSystemMemoryThenPrivateFlagIsSet) {
+    const char *originalValue = std::getenv("COPYCUT_ENABLE");
+    const std::optional<std::string> savedValue = originalValue == nullptr
+                                                     ? std::nullopt
+                                                     : std::optional<std::string>{originalValue};
+    setenv("COPYCUT_ENABLE", "1", 1);
+
+    auto executionEnvironment = std::make_unique<MockExecutionEnvironment>();
+    auto drm = std::make_unique<DrmTipMock>(*executionEnvironment->rootDeviceEnvironments[0]);
+    MockIoctlHelperUpstream ioctlHelper{*drm};
+    ioctlHelper.overrideGemCreateExtReturnValue = 0;
+    uint32_t handle = 0;
+    uint32_t numOfChunks = 0;
+    MemRegionsVec systemRegion = {{drm_i915_gem_memory_class::I915_MEMORY_CLASS_SYSTEM, 0}};
+    ioctlHelper.createGemExt(systemRegion, 4096, handle, 0, {}, -1, false,
+                             numOfChunks, std::nullopt, std::nullopt, false);
+    EXPECT_EQ(0u, ioctlHelper.lastGemCreateFlags);
+
+    {
+        Copycut::AllocationBackendScope scope(true);
+        ioctlHelper.createGemExt(systemRegion, 4096, handle, 0, {}, -1, false,
+                                 numOfChunks, std::nullopt, std::nullopt, false);
+        EXPECT_EQ(Copycut::gemCreateExtFlagCopycut, ioctlHelper.lastGemCreateFlags);
+
+        MemRegionsVec deviceRegion = {{drm_i915_gem_memory_class::I915_MEMORY_CLASS_DEVICE, 0}};
+        ioctlHelper.createGemExt(deviceRegion, 4096, handle, 0, {}, -1, false,
+                                 numOfChunks, std::nullopt, std::nullopt, false);
+        EXPECT_EQ(0u, ioctlHelper.lastGemCreateFlags);
+    }
+
+    if (savedValue.has_value()) {
+        setenv("COPYCUT_ENABLE", savedValue->c_str(), 1);
+    } else {
+        unsetenv("COPYCUT_ENABLE");
+    }
 }
 
 TEST(IoctlHelperTestsUpstream, givenUpstreamWhenCreateGemExtWithDebugFlagThenPrintDebugInfo) {

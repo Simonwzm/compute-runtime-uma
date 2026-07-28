@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <sys/ioctl.h>
 
 namespace NEO::Copycut {
@@ -18,6 +19,7 @@ namespace NEO::Copycut {
 constexpr uint32_t drmCommandCheck = 0x40;
 constexpr uint32_t drmCommandDo = 0x41;
 constexpr uint32_t drmCommandBase = 0x40;
+constexpr uint32_t gemCreateExtFlagCopycut = 1u << 1;
 
 constexpr uint32_t capabilitySourceFileBacked = 1u << 0;
 constexpr uint32_t capabilityDestinationBackend = 1u << 1;
@@ -100,8 +102,69 @@ struct CheckResult {
 
 using IoctlFunction = int (*)(int fileDescriptor, unsigned long request, void *argument);
 
+inline bool isEnvironmentValueEnabled(const char *value) {
+    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+}
+
+inline bool isInvalidArgumentError(int returnValue) {
+    return returnValue == EINVAL || returnValue == -EINVAL || errno == EINVAL;
+}
+
+inline bool hasEnvironmentControl() {
+    return std::getenv("COPYCUT_ENABLE") != nullptr;
+}
+
 inline bool isEnabled() {
+    if (const char *value = std::getenv("COPYCUT_ENABLE")) {
+        return isEnvironmentValueEnabled(value);
+    }
     return std::getenv("USE_BASELINE") == nullptr;
+}
+
+inline bool isCreateExtAllocationBackendRequested() {
+    return hasEnvironmentControl() && isEnabled();
+}
+
+class AllocationBackendScope {
+  public:
+    explicit AllocationBackendScope(bool enabled)
+        : enabled(enabled && isCreateExtAllocationBackendRequested()) {
+        if (this->enabled) {
+            ++activeDepth;
+        }
+    }
+
+    ~AllocationBackendScope() {
+        if (enabled) {
+            --activeDepth;
+        }
+    }
+
+    AllocationBackendScope(const AllocationBackendScope &) = delete;
+    AllocationBackendScope &operator=(const AllocationBackendScope &) = delete;
+
+    static bool isActive() {
+        return activeDepth != 0;
+    }
+
+  private:
+    inline static thread_local uint32_t activeDepth = 0;
+    bool enabled = false;
+};
+
+inline bool useCreateExtAllocationBackend() {
+    return isCreateExtAllocationBackendRequested() &&
+           AllocationBackendScope::isActive();
+}
+
+inline bool isTranslationEnabled() {
+    if (!isEnabled()) {
+        return false;
+    }
+    if (const char *value = std::getenv("COPYCUT_TRANSLATION")) {
+        return isEnvironmentValueEnabled(value);
+    }
+    return !hasEnvironmentControl();
 }
 
 inline bool isTraceEnabled() {

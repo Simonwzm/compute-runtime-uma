@@ -13,6 +13,7 @@
 #include "shared/source/helpers/hw_info.h"
 #include "shared/source/helpers/ptr_math.h"
 #include "shared/source/helpers/register_offsets.h"
+#include "shared/source/os_interface/linux/copycut.h"
 #include "shared/source/os_interface/linux/drm_neo.h"
 #include "shared/source/os_interface/linux/drm_wrappers.h"
 #include "shared/source/os_interface/linux/engine_info.h"
@@ -559,6 +560,21 @@ bool IoctlHelperI915::getFdFromVmExport(uint32_t vmId, uint32_t flags, int32_t *
 }
 
 uint32_t IoctlHelperI915::createGem(uint64_t size, uint32_t memoryBanks, std::optional<bool> isCoherent) {
+    if (Copycut::useCreateExtAllocationBackend()) {
+        drm_i915_gem_create_ext createExt = {};
+        createExt.size = size;
+        createExt.flags = Copycut::gemCreateExtFlagCopycut;
+        errno = 0;
+        auto ret = ioctl(DrmIoctl::gemCreateExt, &createExt);
+        if (ret == 0) {
+            return createExt.handle;
+        }
+        if (!Copycut::isInvalidArgumentError(ret)) {
+            DEBUG_BREAK_IF(true);
+            return 0;
+        }
+    }
+
     GemCreate gemCreate = {};
     gemCreate.size = size;
     [[maybe_unused]] auto ret = ioctl(DrmIoctl::gemCreate, &gemCreate);

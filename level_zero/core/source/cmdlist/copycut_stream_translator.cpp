@@ -100,6 +100,9 @@ void *StreamTranslator::allocateOverflow(CommandList *commandList, uint64_t size
 
 TranslationPlan StreamTranslator::prepare(uint64_t originalAddress, uint64_t originalSize,
                                           CommandList *commandList) {
+    if (!NEO::Copycut::isTranslationEnabled()) {
+        return {};
+    }
     auto operationLock = lockOperations();
     auto context = getContext(commandList);
     auto driver = getDriver(commandList);
@@ -320,6 +323,9 @@ bool StreamTranslator::contains(const MappedBlock &mapping, uint64_t address) {
 
 bool StreamTranslator::query(Context *context, uint64_t originalAddress,
                              uint64_t &translatedAddress) const {
+    if (!NEO::Copycut::isTranslationEnabled()) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(stateMutex);
     auto state = contextStates.find(context);
     if (state == contextStates.end()) {
@@ -342,6 +348,9 @@ bool StreamTranslator::query(Context *context, uint64_t originalAddress,
 
 bool StreamTranslator::query(DriverHandle *driver, uint64_t originalAddress,
                              uint64_t &translatedAddress) const {
+    if (!NEO::Copycut::isTranslationEnabled()) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(stateMutex);
     bool found = false;
     uint64_t candidate = 0;

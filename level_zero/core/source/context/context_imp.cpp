@@ -321,6 +321,9 @@ ze_result_t ContextImp::allocDeviceMem(ze_device_handle_t hDevice,
         }
     }
 
+#ifdef __linux__
+    NEO::Copycut::AllocationBackendScope allocationBackendScope(NEO::Copycut::isEnabled());
+#endif
     void *usmPtr =
         this->driverHandle->svmAllocsManager->createUnifiedMemoryAllocation(size, unifiedMemoryProperties);
     if (usmPtr == nullptr) {

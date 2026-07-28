@@ -9,6 +9,7 @@
 #include "shared/source/helpers/common_types.h"
 #include "shared/source/helpers/constants.h"
 #include "shared/source/os_interface/linux/cache_info.h"
+#include "shared/source/os_interface/linux/copycut.h"
 #include "shared/source/os_interface/linux/drm_wrappers.h"
 #include "shared/source/os_interface/linux/i915.h"
 #include "shared/source/os_interface/linux/ioctl_helper.h"
@@ -56,6 +57,10 @@ int IoctlHelperUpstream::createGemExt(const MemRegionsVec &memClassInstances, si
     drm_i915_gem_create_ext createExt{};
     createExt.size = allocSize;
     createExt.extensions = reinterpret_cast<uintptr_t>(&memRegions);
+    if (Copycut::useCreateExtAllocationBackend() && !regions.empty() &&
+        regions[0].memory_class == I915_MEMORY_CLASS_SYSTEM) {
+        createExt.flags |= Copycut::gemCreateExtFlagCopycut;
+    }
 
     if (useSetPat) {
         memRegions.base.next_extension = reinterpret_cast<uintptr_t>(&setPat);
@@ -78,7 +83,13 @@ int IoctlHelperUpstream::createGemExt(const MemRegionsVec &memClassInstances, si
         printDebugString(debugManager.flags.PrintBOCreateDestroyResult.get(), stdout, "%s", " }\n");
     }
 
+    errno = 0;
     auto ret = ioctl(DrmIoctl::gemCreateExt, &createExt);
+    if (ret != 0 && Copycut::isInvalidArgumentError(ret) &&
+        (createExt.flags & Copycut::gemCreateExtFlagCopycut) != 0) {
+        createExt.flags &= ~Copycut::gemCreateExtFlagCopycut;
+        ret = ioctl(DrmIoctl::gemCreateExt, &createExt);
+    }
     handle = createExt.handle;
 
     printDebugString(debugManager.flags.PrintBOCreateDestroyResult.get(), stdout, "GEM_CREATE_EXT with EXT_MEMORY_REGIONS%s has returned: %d BO-%u with size: %lu\n",

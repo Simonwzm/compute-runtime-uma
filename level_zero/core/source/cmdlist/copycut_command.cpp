@@ -155,7 +155,7 @@ bool tryMemoryCopy(CommandList *commandList, void *destination, const void *sour
                    ze_result_t &result) {
     result = ZE_RESULT_SUCCESS;
     if (!NEO::Copycut::isEnabled()) {
-        traceSkip("USE_BASELINE is set", commandList, destination, source, size);
+        traceSkip("optimization is disabled", commandList, destination, source, size);
         return false;
     }
     if (commandList == nullptr || destination == nullptr || source == nullptr || size == 0) {
@@ -204,13 +204,17 @@ bool tryMemoryCopy(CommandList *commandList, void *destination, const void *sour
         return false;
     }
 
+    const bool translationEnabled = NEO::Copycut::isTranslationEnabled();
     auto &translator = StreamTranslator::instance();
-    auto operationLock = translator.lockOperations();
-    uint64_t translatedSource = 0;
-    if (translator.query(context, castToUint64(source), translatedSource)) {
-        traceSkip("source already uses a translated layout", commandList,
-                  destination, source, size);
-        return false;
+    StreamTranslator::OperationLock operationLock;
+    if (translationEnabled) {
+        operationLock = translator.lockOperations();
+        uint64_t translatedSource = 0;
+        if (translator.query(context, castToUint64(source), translatedSource)) {
+            traceSkip("source already uses a translated layout", commandList,
+                      destination, source, size);
+            return false;
+        }
     }
 
     auto drm = osInterface->getDriverModel()->as<NEO::Drm>();
@@ -238,7 +242,8 @@ bool tryMemoryCopy(CommandList *commandList, void *destination, const void *sour
     bool hasCheckResult = false;
 
     uint64_t translatedAddress = 0;
-    if (translator.query(context, originalRequest.destinationAddress, translatedAddress)) {
+    if (translationEnabled &&
+        translator.query(context, originalRequest.destinationAddress, translatedAddress)) {
         const auto chunks = translator.getPhysicalLayout(context,
                                                          originalRequest.destinationAddress,
                                                          originalRequest.size);
@@ -261,31 +266,40 @@ bool tryMemoryCopy(CommandList *commandList, void *destination, const void *sour
             return false;
         }
 
-        translationPlan = translator.prepare(originalRequest.destinationAddress,
-                                             originalRequest.size, commandList);
-        if (translationPlan.tracked) {
-            request.destinationAddress = translationPlan.address;
-            request.size = translationPlan.size;
-            translatedDestination = true;
-            if (translationPlan.needsAllocation && !translator.commit(translationPlan)) {
-                translator.cancel(translationPlan);
-                return false;
-            }
-            translationNeedsCommit = !translationPlan.needsAllocation;
-            if (!resolveDestination(commandList, request, copycutAllocation)) {
-                if (translationNeedsCommit) {
-                    translator.cancel(translationPlan);
-                }
-                return false;
-            }
-        } else {
-            if (!originalCheck.passed || translationPlan.address == 0 ||
-                translationPlan.size == 0) {
-                traceFailure("translation guard", originalCheck.failure, originalRequest);
+        if (!translationEnabled) {
+            if (!originalCheck.passed) {
+                traceFailure("translation disabled", originalCheck.failure, originalRequest);
                 return false;
             }
             checkResult = originalCheck;
             hasCheckResult = true;
+        } else {
+            translationPlan = translator.prepare(originalRequest.destinationAddress,
+                                                 originalRequest.size, commandList);
+            if (translationPlan.tracked) {
+                request.destinationAddress = translationPlan.address;
+                request.size = translationPlan.size;
+                translatedDestination = true;
+                if (translationPlan.needsAllocation && !translator.commit(translationPlan)) {
+                    translator.cancel(translationPlan);
+                    return false;
+                }
+                translationNeedsCommit = !translationPlan.needsAllocation;
+                if (!resolveDestination(commandList, request, copycutAllocation)) {
+                    if (translationNeedsCommit) {
+                        translator.cancel(translationPlan);
+                    }
+                    return false;
+                }
+            } else {
+                if (!originalCheck.passed || translationPlan.address == 0 ||
+                    translationPlan.size == 0) {
+                    traceFailure("translation guard", originalCheck.failure, originalRequest);
+                    return false;
+                }
+                checkResult = originalCheck;
+                hasCheckResult = true;
+            }
         }
     }
 
@@ -367,6 +381,10 @@ void prepareMemoryCopyFallback(CommandList *, void *, size_t) {
 ze_result_t appendMemoryCopy(CommandList *commandList, void *destination, const void *source,
                              size_t size, ze_event_handle_t signalEvent,
                              uint32_t waitEventCount, ze_event_handle_t *waitEvents) {
+    if (!NEO::Copycut::isTranslationEnabled()) {
+        return commandList->appendMemoryCopy(destination, source, size, signalEvent,
+                                             waitEventCount, waitEvents, false, false);
+    }
     auto &translator = StreamTranslator::instance();
     auto context = getCopycutContext(commandList);
     uint64_t translated = 0;
@@ -420,6 +438,10 @@ ze_result_t appendMemoryFill(CommandList *commandList, void *pointer, const void
                              size_t patternSize, size_t size, ze_event_handle_t signalEvent,
                              uint32_t waitEventCount, ze_event_handle_t *waitEvents) {
     prepareMemoryCopyFallback(commandList, pointer, size);
+    if (!NEO::Copycut::isTranslationEnabled()) {
+        return commandList->appendMemoryFill(pointer, pattern, patternSize, size,
+                                             signalEvent, waitEventCount, waitEvents, false);
+    }
     auto &translator = StreamTranslator::instance();
     auto context = getCopycutContext(commandList);
     uint64_t translated = 0;

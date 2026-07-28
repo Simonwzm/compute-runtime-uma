@@ -64,6 +64,9 @@ inline bool isAllocationBackendEnabled() {
     if (!isEnabled()) {
         return false;
     }
+    if (isCreateExtAllocationBackendRequested()) {
+        return true;
+    }
     const auto switchValue = readDebugfsValue(debugfsBase() + "i915_gem_copycut_switch2");
     const auto backendValue = readDebugfsValue(debugfsBase() + "i915_gem_use_cma_backend");
     const bool appliesToProcess = switchValue.has_value() &&
@@ -74,14 +77,18 @@ inline bool isAllocationBackendEnabled() {
 }
 
 inline bool isAsyncPinEnabled() {
+    if (hasEnvironmentControl()) {
+        return false;
+    }
     const auto value = readDebugfsValue(debugfsBase() + "i915_copycut_async_pin");
     return value.has_value() && value.value() != 0;
 }
 
 class AllocationDebugfsScope {
   public:
-    explicit AllocationDebugfsScope(bool enabled) : enabled(enabled) {
-        if (!enabled) {
+    explicit AllocationDebugfsScope(bool enabled)
+        : backendScope(enabled), enabled(enabled && !hasEnvironmentControl()) {
+        if (!this->enabled) {
             return;
         }
 
@@ -117,6 +124,10 @@ class AllocationDebugfsScope {
     }
 
     static bool isActive() {
+        return activeDepth != 0 || AllocationBackendScope::isActive();
+    }
+
+    static bool isDebugfsActive() {
         return activeDepth != 0;
     }
 
@@ -130,6 +141,7 @@ class AllocationDebugfsScope {
     inline static std::recursive_mutex debugfsMutex;
     inline static thread_local uint32_t activeDepth = 0;
 
+    AllocationBackendScope backendScope;
     std::array<KnobState, 3> knobs = {};
     std::unique_lock<std::recursive_mutex> lock;
     bool enabled = false;
